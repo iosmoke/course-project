@@ -173,6 +173,7 @@ class Vector {
     size_t size_;
     size_t capacity_;
 
+    void destroy_range(size_t first, size_t last) noexcept;
     void reallocate_and_move(size_t new_capacity);
 };
 
@@ -182,7 +183,19 @@ Vector<T>::Vector() noexcept : data_(nullptr), size_(0), capacity_(0) {}
 template <typename T>
 Vector<T>::Vector(size_t n) : data_(nullptr), size_(0), capacity_(0) {
     if (n > 0) {
-        data_ = new T[n];
+        data_ = static_cast<T*>(::operator new(n * sizeof(T)));
+        size_t i = 0;
+        try {
+            for (; i < n; ++i) {
+                new (static_cast<void*>(data_ + i)) T();
+            }
+        } catch (...) {
+            for (size_t j = 0; j < i; ++j) {
+                data_[j].~T();
+            }
+            ::operator delete(static_cast<void*>(data_));
+            throw;
+        }
         size_ = n;
         capacity_ = n;
     }
@@ -191,24 +204,42 @@ Vector<T>::Vector(size_t n) : data_(nullptr), size_(0), capacity_(0) {
 template <typename T>
 Vector<T>::Vector(size_t n, const T& def) : data_(nullptr), size_(0), capacity_(0) {
     if (n > 0) {
-        data_ = new T[n];
+        data_ = static_cast<T*>(::operator new(n * sizeof(T)));
+        size_t i = 0;
+        try {
+            for (; i < n; ++i) {
+                new (static_cast<void*>(data_ + i)) T(def);
+            }
+        } catch (...) {
+            for (size_t j = 0; j < i; ++j) {
+                data_[j].~T();
+            }
+            ::operator delete(static_cast<void*>(data_));
+            throw;
+        }
         size_ = n;
         capacity_ = n;
-        for (size_t i = 0; i < n; ++i) {
-            data_[i] = def;
-        }
     }
 }
 
 template <typename T>
 Vector<T>::Vector(const Vector& other) : data_(nullptr), size_(0), capacity_(0) {
     if (other.size_ > 0) {
-        data_ = new T[other.size_];
+        data_ = static_cast<T*>(::operator new(other.size_ * sizeof(T)));
+        size_t i = 0;
+        try {
+            for (; i < other.size_; ++i) {
+                new (static_cast<void*>(data_ + i)) T(other.data_[i]);
+            }
+        } catch (...) {
+            for (size_t j = 0; j < i; ++j) {
+                data_[j].~T();
+            }
+            ::operator delete(static_cast<void*>(data_));
+            throw;
+        }
         size_ = other.size_;
         capacity_ = other.size_;
-        for (size_t i = 0; i < size_; ++i) {
-            data_[i] = other.data_[i];
-        }
     }
 }
 
@@ -222,8 +253,11 @@ Vector<T>::Vector(Vector&& other) noexcept
 
 template <typename T>
 Vector<T>::~Vector() noexcept {
-    delete[] data_;
-    data_ = nullptr;
+    destroy_range(0, size_);
+    if (data_) {
+        ::operator delete(static_cast<void*>(data_));
+        data_ = nullptr;
+    }
     size_ = 0;
     capacity_ = 0;
 }
@@ -240,7 +274,10 @@ Vector<T>& Vector<T>::operator=(const Vector& other) {
 template <typename T>
 Vector<T>& Vector<T>::operator=(Vector&& other) noexcept {
     if (this != &other) {
-        delete[] data_;
+        destroy_range(0, size_);
+        if (data_) {
+            ::operator delete(static_cast<void*>(data_));
+        }
         data_ = other.data_;
         size_ = other.size_;
         capacity_ = other.capacity_;
@@ -364,8 +401,10 @@ template <typename T>
 void Vector<T>::shrink_to_fit() {
     if (capacity_ > size_) {
         if (size_ == 0) {
-            delete[] data_;
-            data_ = nullptr;
+            if (data_) {
+                ::operator delete(static_cast<void*>(data_));
+                data_ = nullptr;
+            }
             capacity_ = 0;
         } else {
             reallocate_and_move(size_);
@@ -375,8 +414,11 @@ void Vector<T>::shrink_to_fit() {
 
 template <typename T>
 void Vector<T>::clear() noexcept {
-    delete[] data_;
-    data_ = nullptr;
+    destroy_range(0, size_);
+    if (data_) {
+        ::operator delete(static_cast<void*>(data_));
+        data_ = nullptr;
+    }
     size_ = 0;
     capacity_ = 0;
 }
@@ -384,6 +426,7 @@ void Vector<T>::clear() noexcept {
 template <typename T>
 void Vector<T>::resize(size_t n) {
     if (n < size_) {
+        destroy_range(n, size_);
         size_ = n;
     } else if (n > size_) {
         if (n > capacity_) {
@@ -391,7 +434,7 @@ void Vector<T>::resize(size_t n) {
             reallocate_and_move(new_cap);
         }
         for (size_t i = size_; i < n; ++i) {
-            data_[i] = T();
+            new (static_cast<void*>(data_ + i)) T();
         }
         size_ = n;
     }
@@ -403,7 +446,7 @@ void Vector<T>::push_back(const T& val) {
         size_t new_cap = capacity_ == 0 ? 1 : capacity_ * 2;
         reallocate_and_move(new_cap);
     }
-    data_[size_] = val;
+    new (static_cast<void*>(data_ + size_)) T(val);
     ++size_;
 }
 
@@ -413,19 +456,25 @@ void Vector<T>::push_back(T&& val) {
         size_t new_cap = capacity_ == 0 ? 1 : capacity_ * 2;
         reallocate_and_move(new_cap);
     }
-    data_[size_] = std::move(val);
+    new (static_cast<void*>(data_ + size_)) T(std::move(val));
     ++size_;
 }
 
 template <typename T>
 template <typename... Args>
 void Vector<T>::emplace_back(Args&&... args) {
-    push_back(T(std::forward<Args>(args)...));
+    if (size_ == capacity_) {
+        size_t new_cap = capacity_ == 0 ? 1 : capacity_ * 2;
+        reallocate_and_move(new_cap);
+    }
+    new (static_cast<void*>(data_ + size_)) T(std::forward<Args>(args)...);
+    ++size_;
 }
 
 template <typename T>
 void Vector<T>::pop_back() {
     if (size_ > 0) {
+        data_[size_ - 1].~T();
         --size_;
     }
 }
@@ -438,12 +487,29 @@ void Vector<T>::swap(Vector& other) noexcept {
 }
 
 template <typename T>
-void Vector<T>::reallocate_and_move(size_t new_capacity) {
-    T* new_data = new T[new_capacity];
-    for (size_t i = 0; i < size_; ++i) {
-        new_data[i] = std::move(data_[i]);
+void Vector<T>::destroy_range(size_t first, size_t last) noexcept {
+    for (size_t i = first; i < last; ++i) {
+        data_[i].~T();
     }
-    delete[] data_;
+}
+
+template <typename T>
+void Vector<T>::reallocate_and_move(size_t new_capacity) {
+    T* new_data = static_cast<T*>(::operator new(new_capacity * sizeof(T)));
+    size_t i = 0;
+    try {
+        for (; i < size_; ++i)
+            new (static_cast<void*>(new_data + i)) T(std::move_if_noexcept(data_[i]));
+    } catch (...) {
+        for (size_t j = 0; j < i; ++j)
+            new_data[j].~T();
+        ::operator delete(static_cast<void*>(new_data));
+        throw;
+    }
+    destroy_range(0, size_);
+    if (data_) {
+        ::operator delete(static_cast<void*>(data_));
+    }
     data_ = new_data;
     capacity_ = new_capacity;
 }

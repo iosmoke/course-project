@@ -1,0 +1,54 @@
+УТЕЧКИ
+1) Конструктор Vector(size_t n):
+    Создаёт n объектов через default-конструктор
+    Если класс T выделяет внутри память, то эти ресурсы могут быть неинициализированы
+    Тогда при выбросе исключения в конструкторе какого-либо T() часть уже созданных объектов не будет уничтожена => утечка
+2) reallocate_and_move():
+    class towner {
+        int* t;
+    public:
+        towner() : t(new int(100)) {}
+        ~towner() { delete t; }
+    };
+    Vector<towner> vec;
+    vec.push_back(towner());
+    При реаллокации вызовется std::move
+    Для старых объектов не вызваны деструкторы, если присваивание бросит ошибку, то new_data не освободится => утечка
+3) resize(new_size<old_size):
+    Не вызывает деструкторы для объектов за гранью нового размера => утечка
+4) clear():
+    Не вызывает деструкторы для каждого элемента, поэтому при нетривиальных типах => утечка
+5) pop_back():
+    Не вызывает деструктор для удаленного объекта => утечка
+6) Конструктор Vector(size_t n, const T& def):
+    При исключении в присваивании def data_ не освободится => утечка
+
+ОШИБКИ КОМПИЛЯЦИИ ПРИ РЕАЛЛОКАЦИИ
+1) тип без default-конструктора:
+    class Obj {
+        Obj(int o) : o(o) {
+        }
+        Obj(const Obj&) = default;
+        Obj(Obj&&) = default;
+        int o;
+    }
+    Vector<Obj> v;
+    v.push_back(Obj(0));
+2) тип с move-конструктором, но без move-присваивания:
+    class Obj {
+        Obj() = default;
+        Obj(Obj&&) = default;
+        Obj& operator=(Obj&&) = delete;
+    }
+    Vector<Obj> v;
+    v.push_back(Obj{});
+3) тип без копирования/перемещения:
+    class Obj {
+        Obj(const Obj&) = delete;
+        Obj(const Obj&&) = delete;
+        Obj& operator=(const Obj&) = delete;
+        Obj& operator=(Obj&&) = delete;
+        int* o;
+    }
+    Vector<Obj> v;
+    v.push_back(Obj(0));
